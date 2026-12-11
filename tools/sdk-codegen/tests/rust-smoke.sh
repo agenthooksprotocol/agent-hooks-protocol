@@ -30,7 +30,7 @@ publish = false
 
 [dependencies]
 anyhow = "=1.0.104"
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "=1.0.151"
 sha2 = "0.10.9"
 TOML
@@ -169,7 +169,7 @@ rust-version = "1.88"
 publish = false
 
 [dependencies]
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["arbitrary_precision"] }
 TOML
 
