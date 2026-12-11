@@ -102,37 +102,10 @@ MUST NOT grant authority.
 
 On first contact when endpoint authentication and configured `Authorization` are absent, the client MUST attempt the configured
 endpoint without an HTTP credential, subject to local policy and TLS identity
-selection below. Once a validated, locally approved binding is stored for the
-destination, the client sends its stored credential on the first attempt.
-That lookup never creates an interactive login and never performs
-protected-resource discovery. When it has the material and persisted
-authorization-server metadata to do so, it MUST refresh an expired stored token,
-or re-acquire a client-credentials grant, non-interactively; if that metadata is
-absent it MAY fetch authorization-server metadata for the stored issuer only.
-When a renewal using persisted metadata fails where the token endpoint provably
-did not process the request (DNS resolution, TCP connect or TLS handshake
-failure, or HTTP 404/410 from the token endpoint), it refetches the stored
-issuer's authorization-server metadata once, persists it if the issuer identity
-is unchanged, and retries the renewal once. A host destination-policy refusal
-of that refetch keeps the host's code (default `untrusted_destination`) with no
-scopes; only a failed refetch is `discovery_failed`. An OAuth error response (such as
-`invalid_grant` or `invalid_client`) never triggers a refetch, and an ambiguous
-failure after the request was sent (read timeout, reset after send, 5xx,
-non-OAuth body) is `provider_failed` with no SDK-driven immediate retry, so a
-rotated refresh token is never replayed.
-A failed fetch or changed issuer is `discovery_failed`; a host
-destination-policy refusal is not a failed fetch and keeps the host's code
-([SDK classify](sdk-auth-lifecycle.md#classify)). If a binding is known but its grant holds no usable token
-and cannot be renewed this way (transient error, `invalid_grant`, metadata
-failure, or interactive consent needed), the operation fails with that error;
-there is no anonymous fallback. The client sends anonymously only on a store
-miss or host policy refusal. Absent portable configuration does not require repeating
-anonymous first contact on every delivery. Absence does not mean anonymous-only: a successful response may
-be accepted, but an OAuth-protected endpoint MUST be handled using the protected
-resource discovery procedure in [MCP 2025-11-25 Authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),
+selection below. Once a credential is stored for the destination, the client sends it on the first attempt without repeating protected-resource discovery. When a stored token is expired and a refresh token (or `client_credentials` configuration) is available, the client refreshes or re-acquires non-interactively. Absence of an explicit binding does not mean anonymous-only: a successful response may be accepted, and an OAuth-protected endpoint MUST be handled using the authorization flow in [MCP 2025-11-25 Authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),
 [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html), and authorization-server
 metadata ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414.html) or the OpenID
-Connect Discovery fallback specified by MCP). This adopts that discovery procedure,
+Connect Discovery fallback specified by MCP). This adopts MCP's OAuth 2.1 authorization protocol,
 not MCP transport framing or arbitrary authentication negotiation.
 OAuth-protected servers MUST publish RFC 9728 protected-resource metadata with at
 least one authorization server and provide discovery through a 401 challenge's
@@ -150,13 +123,9 @@ method to negotiate bearer, mTLS, or workload credentials.
 
 Discovery is untrusted input, not permission to send credentials. Clients MUST
 validate HTTPS URLs, server certificates, exact discovered issuer identity,
-resource/audience, scope requirements, and token validity. Only a Bearer 403
-`insufficient_scope` challenge's scopes describe requirements. A 401 means the
-token was rejected; its `scope` is only a hint, used by a client-credentials
-acquisition in the same operation and never stored or required. Neither is
-consent: clients MUST request only locally permitted scopes and MUST NOT assume
-`scopes_supported` is the required set for a particular request (see
-[SDK scope decisions](sdk-auth-lifecycle.md#scope-decisions)). Clients MUST request
+resource/audience, scope requirements, and token validity. On HTTP 403 with a
+Bearer `insufficient_scope` challenge, clients MAY request step-up scopes per
+MCP 2025-11-25 Authorization. Clients MUST request
 resource-bound tokens using RFC 8707 and MUST NOT use a token for another resource.
 Clients MUST apply local destination/SSRF policy to metadata, registration,
 authorization, and token endpoints, including DNS resolution and every redirect;
@@ -166,12 +135,11 @@ different origin or resource. Clients MUST NOT send secrets, workload assertions
 or client credentials to arbitrary advertised URLs. A cached identity or token
 MUST remain bound to its trusted issuer, resource, client, and authorized scope.
 
-Client registration and selection of a supported OAuth flow remain client policy.
-SDKs select a pre-registered client, then a Client ID Metadata Document, then
-Dynamic Client Registration only when host policy permits it, as specified in
-[SDK client registration](sdk-auth-lifecycle.md#client-registration).
-Interactive authorization MUST use authorization code with PKCE and validated
-redirect URIs/state; unattended client credentials require explicit issuer support.
+Client registration and selection of a supported OAuth flow follow MCP 2025-11-25:
+select a pre-registered client, then a Client ID Metadata Document (CIMD), then
+Dynamic Client Registration (RFC 7591) when supported and permitted by host policy.
+Interactive authorization MUST use authorization code with PKCE (S256) and validated
+redirect URIs/state (including loopback redirect URIs on `127.0.0.1`, `[::1]`, or `localhost` per MCP 2025-11-25); unattended `client_credentials` requires explicit issuer support.
 Clients MAY expose host UI/callbacks to prepare or renew authorization, but these
 are not AHP methods, hook events, or effects. If interaction is unavailable,
 unsupported, denied, cancelled, or cannot complete within the remaining budget,
@@ -190,22 +158,27 @@ its issuer, resource, scope, and client constraints.
   If resolution fails, do not send the request. Send the resolved token in exactly
   one Authorization header. A challenge cannot choose a different local secret.
 * `oauth`: an optional preset configures HTTPS `issuer`, protected `resource`,
-  `clientId`, `flow`, optional `scopes`, and optional `clientSecretRef`. Omitted
-  preset `scopes` mean no constraint; present ones MUST equal the client's
-  configured scopes. They are requested, not required: a grant lacking them
-  still satisfies an operation whose
-  [required set](sdk-auth-lifecycle.md#inputs) is covered. It uses the
+  `clientId`, `flow`, optional `scopes`, and optional `clientSecretRef`. It uses the
   standards-based discovery and validation above; it is not required merely to
   encounter an OAuth-protected endpoint. A trusted explicit preset may discover
   its configured issuer directly; protected-resource metadata is not a prerequisite
   for using that preset.
 
-### SDK lifecycle and recovery
+### Server-side OAuth and MCP SDK parity
 
-[SDK authentication lifecycle](sdk-auth-lifecycle.md) defines shared host-facing
-recovery values, grant/binding storage identities, cache and interaction behavior.
-These are SDK contracts, not additional AHP wire fields; replay is limited to
-[challenged replay](base/transports/http.md#challenged-replay).
+OAuth-protected AHP servers act as OAuth 2.1 resource servers identical to MCP
+servers: they expose RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource`),
+verify Bearer access tokens (signature, expiry, resource/audience, and required
+scopes), and return HTTP `401` or `403` responses with RFC 9728 / RFC 6750
+`WWW-Authenticate` challenges.
+
+AHP SDKs mirror the thin client-side and server-side OAuth abstractions and
+external dependencies of the official MCP SDKs (e.g., `OAuthClientProvider`,
+`TokenStorage`, `httpx.Auth`, `oauth2.TokenSource`, `RequireBearerToken`,
+`ProtectedResourceMetadataHandler`, `AuthorizationManager` + `CredentialStore`)
+without taking a hard dependency on MCP SDK packages. A harness already
+implementing OAuth for MCP via an official MCP SDK can reuse the same
+abstractions and dependencies for AHP.
 
 ### Deployment-specific authentication
 
@@ -252,11 +225,7 @@ for notifications or uploads, and within the deadline and cancellation.
 The interception deadline starts at dispatch and includes any authentication work
 needed for that dispatch, including discovery, acquisition, refresh, interaction,
 and retries. No authentication step resets or extends the deadline. Cancellation
-MUST cancel the operation's pending authentication wait and prevent late delivery. A harness-shared acquisition needed by other active callers need not be cancelled; the cancelled operation MUST NOT resume delivery when that acquisition completes. Authorization MAY be
-prepared before dispatch under a separate bounded, cancellable preparation budget
-(a pending interactive login it creates has its own bounded lifetime; see the
-[SDK lifecycle](sdk-auth-lifecycle.md));
-content upload authentication and transfer use the independent upload budget. Any enclosing hook-call budget also bounds preparation, authentication waits, and upload transfer.
+MUST cancel the operation's pending authentication wait and prevent late delivery. A harness-shared acquisition needed by other active callers need not be cancelled; the cancelled operation MUST NOT resume delivery when that acquisition completes. Authorization MAY be prepared before dispatch under a separate bounded, cancellable preparation budget; content upload authentication and transfer use the independent upload budget. Any enclosing hook-call budget also bounds preparation, authentication waits, and upload transfer.
 Pre-dispatch preparation MUST NOT become an unbounded wait hidden from policy.
 See [failure semantics](base/failure.md) and [uploads](content-upload.md).
 
